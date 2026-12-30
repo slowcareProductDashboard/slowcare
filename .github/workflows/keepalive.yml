@@ -1,0 +1,71 @@
+# ---------------------------------------------------------------
+#  슬로우케어 대시보드 — Supabase 자동 깨우기 (keep-alive)
+#
+#  Supabase 무료 플랜은 일주일 동안 아무 요청이 없으면 프로젝트를
+#  일시 정지시킵니다. 정지되면 주소 자체가 사라져서 앱이 안 열립니다.
+#  이 워크플로가 3일에 한 번씩 서버를 가볍게 두드려서 "쓰고 있다"고
+#  알려주므로, 팀이 한동안 안 써도 잠들지 않습니다.
+#
+#  * 비밀번호는 들어있지 않습니다. 일부러 틀린 값을 보내서
+#    서버가 "비밀번호 틀림"이라고 대답하게만 합니다.
+#    그 대답 자체가 "프로젝트가 살아있다"는 활동 기록이 됩니다.
+#  * 아래 키는 index.html 에 이미 공개되어 있는 publishable 키라
+#    저장소에 들어가도 새로 노출되는 정보가 없습니다.
+# ---------------------------------------------------------------
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: '17 2 */3 * *'      # 3일에 한 번, UTC 02:17 (한국시간 11:17)
+  workflow_dispatch:            # Actions 탭에서 수동 실행도 가능
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 서버 깨우기
+        env:
+          SB_URL: https://hbhhaezsffnidbmudzpr.supabase.co
+          SB_KEY: sb_publishable_XnUlEe-fviEhd3ya3oZdyg_CG0kyNqo
+        run: |
+          set -u
+          ok=0
+          # 잠들어 있으면 첫 요청이 떨어질 수 있으므로 최대 6번, 간격을 늘려가며 시도
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /tmp/out.txt -w '%{http_code}' --max-time 30 \
+              -X POST "$SB_URL/rest/v1/rpc/sc_join" \
+              -H "apikey: $SB_KEY" \
+              -H 'Content-Type: application/json' \
+              -d '{"p_board":"slowcare","p_pass":"__keepalive__","p_actor":"keepalive","p_name":"keepalive"}' || echo 000)
+            echo "시도 $i → HTTP $code"
+            # 400(BAD_PASS) 또는 200 이면 서버가 살아있다는 뜻 -> 성공
+            if [ "$code" = "400" ] || [ "$code" = "200" ]; then ok=1; break; fi
+            sleep $((i * 10))
+          done
+          cat /tmp/out.txt || true
+          echo
+          if [ "$ok" != "1" ]; then
+            echo "::error::Supabase 가 응답하지 않습니다. 프로젝트가 일시 정지됐을 수 있습니다 → https://supabase.com/dashboard/project/hbhhaezsffnidbmudzpr"
+            exit 1
+          fi
+          echo "✅ 서버 정상"
+
+      - uses: actions/checkout@v4
+
+      - name: 저장소 활동 기록 남기기
+        # GitHub 은 저장소에 60일간 아무 변화가 없으면 예약 실행을 꺼버립니다.
+        # 매번 타임스탬프 한 줄을 남겨서 그 타이머를 초기화합니다.
+        # (저장소 설정이 쓰기를 막아두면 이 단계만 조용히 건너뜁니다 —
+        #  서버 깨우기 자체는 위에서 이미 끝났으므로 문제 없습니다.)
+        continue-on-error: true
+        run: |
+          mkdir -p .github
+          date -u '+%Y-%m-%dT%H:%M:%SZ  supabase keep-alive ok' > .github/last-keepalive.txt
+          git config user.name  'keepalive-bot'
+          git config user.email 'actions@github.com'
+          git add .github/last-keepalive.txt
+          git diff --staged --quiet || git commit -m 'chore: supabase keep-alive'
+          git push
